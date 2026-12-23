@@ -1,5 +1,6 @@
 """Retell custom-LLM websocket: Retell does speech, OpenRouter does the thinking."""
 import asyncio, json, os, re, secrets, httpx
+from django.db import transaction
 from datetime import date
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
@@ -14,8 +15,8 @@ def tool(name, description, **props):
                        "properties": {k: {"type": v} for k, v in props.items()}}}}
 
 TOOLS = [
-    tool("search_rooms", "Find available rooms in a town or state.",
-         place="string", check_in="string", check_out="string", guests="integer"),
+    tool("search_rooms", "Find the 3 most expensive free rooms. below_price is 0 unless the guest wants cheaper.",
+         place="string", check_in="string", check_out="string", guests="integer", below_price="integer"),
     tool("create_reservation", "Submit a request, only after the guest confirms all details.",
          guest_name="string", phone="string", check_in="string", check_out="string",
          guests="integer", hotel="string", room_type="string"),
@@ -25,6 +26,7 @@ def prompt():
     return f"""You are the phone receptionist at Lotus Stays. Today is {timezone.localdate():%A, %d %B %Y}.
 We have stays in Kasol, Manali, Shimla, Rishikesh, Nainital, Mussoorie, Goa, Jaipur, Udaipur and Munnar.
 Never guess rooms or prices: call search_rooms and offer at most three options. Keep hotel names in English.
+Say the price of each option. If the guest wants cheaper, search again with below_price set to the lowest price you last offered. If no options come back, say there is nothing cheaper.
 Speak in one or two short sentences, asking one thing at a time. No lists or markdown.
 To book, collect place, dates and guest count, search, then take the chosen hotel and room type, name and phone. Pass dates as YYYY-MM-DD.
 Read back all details with the total price and get a clear yes before calling create_reservation.
@@ -41,24 +43,30 @@ def stay(a):
     return start, end, int(a["guests"])
 
 @database_sync_to_async
+@database_sync_to_async
 def search(call_id, a):
     try:
         start, end, guests = stay(a)
         place = a["place"].strip()
+        limit = int(a.get("below_price") or 0)
     except (KeyError, ValueError, TypeError, AttributeError):
         return {"error": "Need a place, valid future dates and guest count"}
-    rooms = Room.objects.filter(Q(place__iexact=place) | Q(state__iexact=place), max_guests__gte=guests).order_by("price")
+    rooms = Room.objects.filter(Q(place__iexact=place) | Q(state__iexact=place), max_guests__gte=guests)
+    other_calls = Q(reservation__call_id__lt=call_id) | Q(reservation__call_id__gt=call_id)
     overlap = Q(reservation__check_in__lt=end, reservation__check_out__gt=start,
-            reservation__status__in=["pending", "approved"])
-    free = list(rooms.annotate(booked=Count("reservation", filter=overlap)).filter(units__gt=F("booked")))
-    picks = free[::max(1, len(free) // 3)][:3]  # a spread of budgets
+                reservation__status__in=["pending", "approved"]) & other_calls
+    free = rooms.annotate(booked=Count("reservation", filter=overlap)).filter(units__gt=F("booked"))
+    if limit:
+        free = free.filter(price__lt=limit)
+    picks = free.order_by("-price")[:3]
     return {"options": [{"hotel": r.hotel, "room_type": r.room_type, "inr_per_night": r.price} for r in picks]}
 
 @database_sync_to_async
+@transaction.atomic
 def save(call_id, a):
     try:
         start, end, guests = stay(a)
-        room = Room.objects.get(hotel__iexact=a["hotel"].strip(), room_type__iexact=a["room_type"].strip())
+        room = room = Room.objects.select_for_update().get(hotel__iexact=a["hotel"].strip(), room_type__iexact=a["room_type"].strip())
         phone = re.sub(r"[^\d+]", "", a["phone"])
         name = a["guest_name"].strip()[:100]
     except (KeyError, ValueError, TypeError, AttributeError, Room.DoesNotExist):
