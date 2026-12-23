@@ -1,1 +1,8 @@
-{"rewrites": [{"source": "/api/:path*", "destination": "https://YOUR-SERVICE.onrender.com/api/:path*"}]}
+{
+    "rewrites": [
+        {
+            "source": "/api/:path*",
+            "destination": "https://ai-receptionist-4cde.onrender.com/api/:path*"
+        }
+    ]
+}
