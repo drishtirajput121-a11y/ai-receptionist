@@ -4,7 +4,7 @@ from datetime import date
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.utils import timezone
-from django.db.models import Q
+from django.db.models import Q, Count, F
 from .models import Room, Reservation, WebCall
 
 GREETING = "Namaste, welcome to Lotus Stays. आप Hindi या English में बात कर सकते हैं। How may I help you?"
@@ -48,7 +48,9 @@ def search(call_id, a):
     except (KeyError, ValueError, TypeError, AttributeError):
         return {"error": "Need a place, valid future dates and guest count"}
     rooms = Room.objects.filter(Q(place__iexact=place) | Q(state__iexact=place), max_guests__gte=guests).order_by("price")
-    free = [r for r in rooms if r.free_units(start, end, call_id) > 0]
+    overlap = Q(reservation__check_in__lt=end, reservation__check_out__gt=start,
+            reservation__status__in=["pending", "approved"])
+    free = list(rooms.annotate(booked=Count("reservation", filter=overlap)).filter(units__gt=F("booked")))
     picks = free[::max(1, len(free) // 3)][:3]  # a spread of budgets
     return {"options": [{"hotel": r.hotel, "room_type": r.room_type, "inr_per_night": r.price} for r in picks]}
 
