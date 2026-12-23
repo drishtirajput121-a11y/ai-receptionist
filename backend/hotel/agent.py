@@ -41,8 +41,6 @@ def stay(a):
     if start < timezone.localdate() or end <= start:
         raise ValueError
     return start, end, int(a["guests"])
-
-@database_sync_to_async
 @database_sync_to_async
 def search(call_id, a):
     try:
