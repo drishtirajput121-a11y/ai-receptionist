@@ -1,0 +1,9 @@
+Django>=5.0,<6
+djangorestframework
+djangorestframework-simplejwt
+channels>=4
+daphne>=4
+psycopg[binary]
+dj-database-url
+httpx
+python-dotenv
