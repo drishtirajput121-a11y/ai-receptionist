@@ -1,31 +1,50 @@
-"""Retell custom-LLM websocket: Retell does speech, OpenRouter does the thinking."""
+"""Retell custom-LLM websocket: Retell does speech, the LLM does the thinking."""
 import asyncio, json, os, re, secrets, httpx
-from django.db import transaction
 from datetime import date
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
-from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q, Count, F
+from django.utils import timezone
 from .models import Room, Reservation, WebCall
 
 GREETING = "Namaste, welcome to Lotus Stays. आप Hindi या English में बात कर सकते हैं। How may I help you?"
-def tool(name, description, **props):
+
+def tool(name, description, optional=(), **props):
     return {"type": "function", "function": {"name": name, "description": description,
-        "parameters": {"type": "object", "required": list(props),
+        "parameters": {"type": "object", "required": [p for p in props if p not in optional],
                        "properties": {k: {"type": v} for k, v in props.items()}}}}
 
 TOOLS = [
-    tool("search_rooms", "Find the 3 most expensive free rooms. below_price is 0 unless the guest wants cheaper.",
+    tool("search_rooms", "Find free rooms. Send below_price only if the guest wants cheaper.", ["below_price"],
          place="string", check_in="string", check_out="string", guests="integer", below_price="integer"),
     tool("create_reservation", "Submit a request, only after the guest confirms all details.",
          guest_name="string", phone="string", check_in="string", check_out="string",
          guests="integer", hotel="string", room_type="string"),
 ]
 
+HINDI_PLACES = {"kasol": "कसोल", "manali": "मनाली", "shimla": "शिमला", "rishikesh": "ऋषिकेश",
+    "nainital": "नैनीताल", "mussoorie": "मसूरी", "goa": "गोवा", "jaipur": "जयपुर", "udaipur": "उदयपुर",
+    "munnar": "मुन्नार", "uttarakhand": "उत्तराखंड", "himachal pradesh": "हिमाचल",
+    "rajasthan": "राजस्थान", "kerala": "केरल"}
+DATE_HINT = re.compile(r"jan|feb|march|april|\d(st|nd|rd|th)? (of )?may|june|july|aug|sept|octo|nov|dec|"
+    r"today|tonight|tomorrow|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"\baaj\b|\bkal\b|\d[/-]\d|जनवरी|फरवरी|फ़रवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|आज|कल|तारीख")
+
+def missing(place, transcript):
+    """Stops the model from searching with a town or dates the guest never said."""
+    said = " ".join(t["content"] for t in transcript if t["role"] == "user").lower()
+    place = str(place or "").strip().lower()
+    if not place or (place not in said and HINDI_PLACES.get(place, place) not in said):
+        return "Ask the guest which town they want. Do not guess."
+    if not DATE_HINT.search(said):
+        return "Ask the guest for check-in and check-out dates with the month. Do not guess."
+
 def prompt():
     return f"""You are the phone receptionist at Lotus Stays. Today is {timezone.localdate():%A, %d %B %Y}.
 We have stays in Kasol, Manali, Shimla, Rishikesh, Nainital, Mussoorie, Goa, Jaipur, Udaipur and Munnar.
 Speak in one or two short sentences, asking one thing at a time. No lists or markdown.
+Never assume or invent a town, date, guest count, name or phone number. If one is missing, ask and wait.
 Never guess rooms or prices: call search_rooms and say the price of each option. Keep hotel names in English.
 If the guest wants cheaper, search with below_price set to the lowest price you last offered.
 To book, collect place, dates and guest count, search, then take the chosen hotel and room type, name and phone.
@@ -40,6 +59,7 @@ def stay(a):
     if start < timezone.localdate() or end <= start:
         raise ValueError
     return start, end, int(a["guests"])
+
 @database_sync_to_async
 def search(call_id, a):
     try:
@@ -55,8 +75,8 @@ def search(call_id, a):
     free = rooms.annotate(booked=Count("reservation", filter=overlap)).filter(units__gt=F("booked"))
     if limit:
         free = free.filter(price__lt=limit)
-    picks = free.order_by("-price")[:3]
-    return {"options": [{"hotel": r.hotel, "room_type": r.room_type, "inr_per_night": r.price} for r in picks]}
+    return {"options": [{"hotel": r.hotel, "room_type": r.room_type, "inr_per_night": r.price}
+                        for r in free.order_by("-price")[:3]]}
 
 @database_sync_to_async
 @transaction.atomic
@@ -68,7 +88,7 @@ def save(call_id, a):
         phone = re.sub(r"[^\d+]", "", a["phone"])
         name = a["guest_name"].strip()[:100]
     except (KeyError, ValueError, TypeError, AttributeError, Room.DoesNotExist):
-        return {"error": "Missing or invalid details"}
+        return {"error": "Missing or invalid details. Ask the guest."}
     if not name.isascii():
         return {"error": "Call again with guest_name written in English letters"}
     if not 1 <= guests <= room.max_guests or not name or not 8 <= len(phone) <= 15:
@@ -88,7 +108,7 @@ def save(call_id, a):
 async def think(call_id, transcript):
     messages = [{"role": "system", "content": prompt()}] + [
         {"role": "assistant" if t["role"] == "agent" else "user", "content": t["content"]}
-        for t in transcript[-10:]]
+        for t in transcript[-14:]]
     said = next((t["content"] for t in reversed(transcript)
                  if t["role"] == "user" and any(c.isalpha() for c in t["content"])), "")
     hindi = any("\u0900" <= c <= "\u097f" for c in said)
@@ -96,11 +116,14 @@ async def think(call_id, transcript):
                                if hindi else "\nReply in English.")
     url = os.environ.get("LLM_URL", "https://openrouter.ai/api/v1/chat/completions")
     async with httpx.AsyncClient(timeout=20) as client:
-        for _ in range(3):
+        for _ in range(4):
             r = await client.post(url,
                 headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
                 json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages,
                       "tools": TOOLS, "max_tokens": 600, "reasoning_effort": "low"})
+            if r.status_code == 429:  # free tier limit: wait briefly, then retry
+                await asyncio.sleep(6)
+                continue
             r.raise_for_status()
             msg = r.json()["choices"][0]["message"]
             if not msg.get("tool_calls"):
@@ -112,11 +135,14 @@ async def think(call_id, transcript):
                     args = json.loads(call["function"]["arguments"])
                 except ValueError:
                     args = {}
-                run = search if call["function"]["name"] == "search_rooms" else save
-                result = await run(call_id, args)
+                if call["function"]["name"] == "search_rooms":
+                    problem = missing(args.get("place"), transcript)
+                    result = {"error": problem} if problem else await search(call_id, args)
+                else:
+                    result = await save(call_id, args)
                 messages.append({"role": "tool", "tool_call_id": call["id"],
                                  "content": json.dumps(result)})
-    return "Sorry, could you repeat that?"
+    return "माफ़ कीजिए, ज़रा दोबारा बोलिए।" if hindi else "Sorry, could you repeat that?"
 
 class Receptionist(AsyncJsonWebsocketConsumer):
     async def connect(self):
