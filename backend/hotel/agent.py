@@ -92,8 +92,8 @@ async def think(call_id, transcript):
         for _ in range(3):
             r = await client.post(url,
                 headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages,
-                      "tools": TOOLS, "max_tokens": 1000})
+                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages[:1] + messages[1:][-10:] if messages[-1]["role"] != "tool" else messages,
+                    "tools": TOOLS, "max_tokens": 600, "reasoning_effort": "low"})
             r.raise_for_status()
             msg = r.json()["choices"][0]["message"]
             if not msg.get("tool_calls"):
