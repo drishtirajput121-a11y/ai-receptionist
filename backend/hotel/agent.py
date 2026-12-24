@@ -154,6 +154,10 @@ class Receptionist(AsyncJsonWebsocketConsumer):
         await self.say(0, GREETING)
 
     async def say(self, response_id, text):
+        text = text or ""
+        text = re.sub(r"(?<=\d),(?=\d)", "", text)   # 8,000 -> 8000
+        unit = "रुपये" if any("\u0900" <= c <= "\u097f" for c in text) else "rupees"
+        text = re.sub(r"(?:₹|Rs\.?|INR)\s*(\d+)", rf"\1 {unit}", text)
         await self.send_json({"response_type": "response", "response_id": response_id,
             "content": text, "content_complete": True})
 
