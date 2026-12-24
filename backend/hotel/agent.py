@@ -25,16 +25,15 @@ TOOLS = [
 def prompt():
     return f"""You are the phone receptionist at Lotus Stays. Today is {timezone.localdate():%A, %d %B %Y}.
 We have stays in Kasol, Manali, Shimla, Rishikesh, Nainital, Mussoorie, Goa, Jaipur, Udaipur and Munnar.
-Never guess rooms or prices: call search_rooms and offer at most three options. Keep hotel names in English.
-Say the price of each option. If the guest wants cheaper, search again with below_price set to the lowest price you last offered. If no options come back, say there is nothing cheaper.
 Speak in one or two short sentences, asking one thing at a time. No lists or markdown.
-To book, collect place, dates and guest count, search, then take the chosen hotel and room type, name and phone. Pass dates as YYYY-MM-DD.
+Never guess rooms or prices: call search_rooms and say the price of each option. Keep hotel names in English.
+If the guest wants cheaper, search with below_price set to the lowest price you last offered.
+To book, collect place, dates and guest count, search, then take the chosen hotel and room type, name and phone.
+In tool calls, pass dates as YYYY-MM-DD. Never say that format aloud; say "10 January" or "10 जनवरी".
+Always write guest_name in English letters, for example दृष्टि becomes Drishti.
 Read back all details with the total price and get a clear yes before calling create_reservation.
-It is only a request: hotel staff must approve it. Never say the booking is confirmed.
-If you do not know something (amenities, policies), say the staff will help.
-Reply in the language the guest is using: English, or simple everyday Hindi in Devanagari script.
-In tool calls, write the name in English letters and use digits 0-9 for phone and dates.
-After the request is saved, say it is pending and that hotel staff will call the guest to confirm."""
+It is only a request: never say it is confirmed. After saving, say hotel staff will call to confirm.
+Don't say goodbye unless the guest does. If you don't know something, say the staff will help."""
 
 def stay(a):
     start, end = date.fromisoformat(a["check_in"]), date.fromisoformat(a["check_out"])
@@ -64,11 +63,14 @@ def search(call_id, a):
 def save(call_id, a):
     try:
         start, end, guests = stay(a)
-        room = room = Room.objects.select_for_update().get(hotel__iexact=a["hotel"].strip(), room_type__iexact=a["room_type"].strip())
+        room = Room.objects.select_for_update().get(
+            hotel__iexact=a["hotel"].strip(), room_type__iexact=a["room_type"].strip())
         phone = re.sub(r"[^\d+]", "", a["phone"])
         name = a["guest_name"].strip()[:100]
     except (KeyError, ValueError, TypeError, AttributeError, Room.DoesNotExist):
         return {"error": "Missing or invalid details"}
+    if not name.isascii():
+        return {"error": "Call again with guest_name written in English letters"}
     if not 1 <= guests <= room.max_guests or not name or not 8 <= len(phone) <= 15:
         return {"error": "Check the guest count, name and phone number"}
     old = Reservation.objects.filter(call_id=call_id).first()
@@ -86,14 +88,19 @@ def save(call_id, a):
 async def think(call_id, transcript):
     messages = [{"role": "system", "content": prompt()}] + [
         {"role": "assistant" if t["role"] == "agent" else "user", "content": t["content"]}
-        for t in transcript]
+        for t in transcript[-10:]]
+    said = next((t["content"] for t in reversed(transcript)
+                 if t["role"] == "user" and any(c.isalpha() for c in t["content"])), "")
+    hindi = any("\u0900" <= c <= "\u097f" for c in said)
+    messages[0]["content"] += ("\nThe guest is speaking Hindi. Reply only in simple Hindi, in Devanagari."
+                               if hindi else "\nReply in English.")
     url = os.environ.get("LLM_URL", "https://openrouter.ai/api/v1/chat/completions")
     async with httpx.AsyncClient(timeout=20) as client:
         for _ in range(3):
             r = await client.post(url,
                 headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages[:1] + messages[1:][-10:] if messages[-1]["role"] != "tool" else messages,
-                    "tools": TOOLS, "max_tokens": 600, "reasoning_effort": "low"})
+                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages,
+                      "tools": TOOLS, "max_tokens": 600, "reasoning_effort": "low"})
             r.raise_for_status()
             msg = r.json()["choices"][0]["message"]
             if not msg.get("tool_calls"):
