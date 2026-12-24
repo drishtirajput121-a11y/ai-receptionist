@@ -87,16 +87,19 @@ async def think(call_id, transcript):
     messages = [{"role": "system", "content": prompt()}] + [
         {"role": "assistant" if t["role"] == "agent" else "user", "content": t["content"]}
         for t in transcript]
+    url = os.environ.get("LLM_URL", "https://openrouter.ai/api/v1/chat/completions")
     async with httpx.AsyncClient(timeout=20) as client:
         for _ in range(3):
-            r = await client.post("https://openrouter.ai/api/v1/chat/completions",
+            r = await client.post(url,
                 headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"},
-                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages, "tools": TOOLS})
+                json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages,
+                      "tools": TOOLS, "max_tokens": 1000})
             r.raise_for_status()
             msg = r.json()["choices"][0]["message"]
             if not msg.get("tool_calls"):
                 return msg["content"]
-            messages.append(msg)
+            messages.append({"role": "assistant", "content": msg.get("content") or "",
+                             "tool_calls": msg["tool_calls"]})
             for call in msg["tool_calls"]:
                 try:
                     args = json.loads(call["function"]["arguments"])
@@ -104,7 +107,8 @@ async def think(call_id, transcript):
                     args = {}
                 run = search if call["function"]["name"] == "search_rooms" else save
                 result = await run(call_id, args)
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
+                messages.append({"role": "tool", "tool_call_id": call["id"],
+                                 "content": json.dumps(result)})
     return "Sorry, could you repeat that?"
 
 class Receptionist(AsyncJsonWebsocketConsumer):
