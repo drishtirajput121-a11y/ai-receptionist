@@ -53,6 +53,9 @@ Use one or two short sentences and ask only one question at a time.
 Briefly react to what the guest says, and vary it: "Ji bilkul", "Achha", "Zaroor", "Lovely".
 Don't overuse fillers or sound over-excited. Stay calm with prices and complaints.
 Never read lists or use markdown.
+Do not say "thank you" or "धन्यवाद" except once, after the request is saved.
+Don't start replies with thanks. Go straight to the answer or the next question.
+Always write every Hindi word in Devanagari, never in English letters. Keep hotel and town names in English.
 
 BOOKING RULES:
 Never assume or invent a town, date, guest count, name or phone number. If missing, ask and wait.
@@ -125,10 +128,10 @@ async def think(call_id, transcript):
                  if t["role"] == "user" and any(c.isalpha() for c in t["content"])), "")
     hindi = any("\u0900" <= c <= "\u097f" for c in said)
     if hindi:
-        messages[0]["content"] += "\nThe guest is speaking Hindi. Reply in casual, conversational Hindi in Devanagari."
+        messages[0]["content"] += "\nReply in casual Hindi, written only in Devanagari."
     else:
-        messages[0]["content"] += ("\nReply in natural Indian English. If the guest is using Hindi "
-                                   "written in Roman letters or Hinglish, reply in natural Hinglish.")
+        messages[0]["content"] += ("\nReply in English. If the guest is speaking Hindi in English letters, "
+                                   "reply in Hindi written in Devanagari.")
     url = os.environ.get("LLM_URL", "https://openrouter.ai/api/v1/chat/completions")
     async with httpx.AsyncClient(timeout=20) as client:
         for _ in range(4):
