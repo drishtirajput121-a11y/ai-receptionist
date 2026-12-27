@@ -137,7 +137,7 @@ async def think(call_id, transcript):
                 json={"model": os.environ["OPENROUTER_MODEL"], "messages": messages,
                       "tools": TOOLS, "max_tokens": 600, "reasoning_effort": "low"})
             if r.status_code == 429:  # free tier limit: wait briefly, then retry
-                await asyncio.sleep(6)
+                await asyncio.sleep(4)
                 continue
             r.raise_for_status()
             msg = r.json()["choices"][0]["message"]
